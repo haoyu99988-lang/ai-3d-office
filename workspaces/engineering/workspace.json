@@ -1,0 +1,7 @@
+{
+  "id": "engineering",
+  "name": "开发与排障空间",
+  "description": "面向代码修复、功能演进、自动化单元测试与红蓝安全审计。",
+  "default_agent": "codex",
+  "created_at": "2026-12-30 23:13"
+}

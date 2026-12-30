@@ -1,0 +1,7 @@
+{
+  "id": "teaching",
+  "name": "教学与教研空间",
+  "description": "服务每日教案精制、导学案、错题梯度微测与课后三分钟教学反思。",
+  "default_agent": "workbuddy",
+  "created_at": "2026-12-30 23:13"
+}

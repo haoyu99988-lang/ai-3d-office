@@ -462,13 +462,299 @@
     return {mode:"parallel", participants:["workbuddy", "codex", "doubao"]};
   }
 
+  const space = $("ws-select"), skill = $("ws-skill-select"), useLog = $("ws-include-log");
+  const wsModal = $("ws-modal"), rows = $("queue-rows"), toggle = $("queue-toggle");
+  const teachingSkills = {lesson:"lesson-plan-4page", quiz:"mistake-micro-quiz", reflect:"after-class-reflection"};
+  const builtIns = {
+    teaching:Object.values(teachingSkills), engineering:["bugfix-and-tests","red-blue-audit"],
+    creative:["shiquaner-polish","activity-copywriting"],
+  };
+  const workspaceUrl = id => "/api/workspaces/" + encodeURIComponent(id);
+  const currentWs = () => space.value || "teaching";
+  let snapshot, queueHash, pendingCount = 0, collapsed = false, dispatching = false;
+  let desiredSpace = "teaching", desiredSkill = "";
+
+  function setOptions(el, items, empty, value) {
+    const markup = `<option value="">${empty}</option>` + items.map(item =>
+      `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name ?? item.title)}</option>`).join("");
+    if (el.optionsHash !== markup) {
+      el.innerHTML = markup;
+      el.optionsHash = markup;
+    }
+    const next = items.some(item => item.id === value) ? value : "";
+    if (el.value !== next) el.value = next;
+  }
+
+  function selectWorkspace(id, skillId = "") {
+    desiredSpace = id;
+    desiredSkill = skillId;
+    syncWorkspaces(snapshot, true);
+  }
+
+  function syncWorkspaces(data, selectionChanged = false) {
+    if (!data) return;
+    const oldSpace = snapshot?.workspaces.find(w => w.id === space.value);
+    const oldSkill = oldSpace?.skills.find(s => s.id === skill.value);
+    snapshot = data;
+    setOptions(space, data.workspaces, "不绑定空间", desiredSpace);
+    const selected = data.workspaces.find(w => w.id === space.value);
+    setOptions(skill, selected?.skills || [], "不挂 Skill", desiredSkill);
+    desiredSpace = space.value;
+    desiredSkill = skill.value;
+    skill.disabled = useLog.disabled = !selected;
+    const activeSkill = selected?.skills.find(s => s.id === skill.value);
+    if (selectionChanged || oldSpace?.id !== selected?.id || oldSpace?.name !== selected?.name ||
+        JSON.stringify(oldSkill) !== JSON.stringify(activeSkill) ||
+        (useLog.checked && JSON.stringify(oldSpace?.recent_logs) !== JSON.stringify(selected?.recent_logs))) {
+      invalidate();
+    }
+    renderQueue(data.workspaces.find(w => w.id === currentWs()), data.queues?.[currentWs()] || []);
+  }
+
+  const queueLabels = {pending:"待分发", running:"执行中", done:"已完成", blocked:"隐私拦截", error:"失败"};
+  function expandQueue() {
+    rows.hidden = collapsed || toggle.disabled;
+    toggle.setAttribute("aria-expanded", String(!rows.hidden));
+  }
+
+  function renderQueue(ws, items) {
+    const hash = JSON.stringify([currentWs(), ws?.name, ws?.pending_count, items]);
+    if (queueHash === hash) return;
+    queueHash = hash;
+    pendingCount = ws?.pending_count ?? items.filter(t => t.status === "pending").length;
+    $("queue-count").textContent = pendingCount;
+    $("queue-count").title = pendingCount + " 项待分发";
+    $("queue-space").textContent = ws?.name || currentWs();
+    toggle.disabled = !items.length;
+    expandQueue();
+    checkButtons();
+    const focused = rows.contains(document.activeElement) ? document.activeElement.dataset : null;
+    const scroll = rows.scrollTop;
+    rows.innerHTML = items.map(t => {
+      const agents = (t.participants || []).map(id => seats[id]?.short || id).join("、");
+      return `<div class="queue-item">
+        <span class="queue-seq">#${escapeHtml(t.seq)}</span>
+        <div class="queue-info"><b>${escapeHtml(t.title)}</b>
+          <small>${t.skill_id ? `<span>${escapeHtml(t.skill_id)}</span> ` : ""}${escapeHtml(agents)}</small>
+        </div>
+        <span class="queue-state" data-status="${escapeHtml(t.status)}" title="${escapeHtml(t.error)}">${escapeHtml(queueLabels[t.status] || t.status)}</span>
+        ${t.output_file ? `<button data-id="${escapeHtml(t.id)}" data-file="${escapeHtml(t.output_file)}">查看</button>` : ""}
+        <button data-id="${escapeHtml(t.id)}" aria-label="删除任务 #${escapeHtml(t.seq)}">×</button>
+      </div>`;
+    }).join("");
+    rows.scrollTop = scroll;
+    if (focused) Array.from(rows.querySelectorAll("button")).find(b =>
+      b.dataset.id === focused.id && b.dataset.file === focused.file)?.focus({preventScroll:true});
+  }
+
+  async function enqueueTask() {
+    if (state.sending) return;
+    const {prompt:text, workspace_id, skill_id, mode, participants, data_class, include_log} = draft();
+    if (!text) { prompt.focus(); return toast("请先输入任务内容"); }
+    if (mode !== "single" && participants.length < 2) return toast("请选择至少两席");
+    const version = revision;
+    state.sending = true;
+    checkButtons();
+    try {
+      const result = await post("/api/task_list", {
+        workspace_id:workspace_id || "teaching", prompt:text, skill_id, mode, participants, data_class, include_log,
+      });
+      if (version === revision) {
+        prompt.value = "";
+        invalidate();
+      }
+      toast("已加入空间队列");
+      syncWorkspaces(result.workspaces_state);
+      await pollState(true);
+    } catch (e) { toast(e.message); }
+    finally { state.sending = false; checkButtons(); }
+  }
+
+  async function dispatchQueue() {
+    dispatching = true;
+    checkButtons();
+    try {
+      const result = await post("/api/task_list/dispatch", {
+        workspace_id:currentWs(), max_items:3, confirmed_egress:false,
+      });
+      toast(result.message);
+      syncWorkspaces(result.workspaces_state);
+      await pollState(true);
+    } catch (e) { toast(e.message); }
+    finally { dispatching = false; checkButtons(); }
+  }
+
+  async function queueAction(event) {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const {file, id} = button.dataset, ws = currentWs();
+    if (file) return openReport(file, ws);
+    if (!window.confirm("确认从空间队列删除这项任务？")) return;
+    button.disabled = true;
+    try {
+      const result = await api(`/api/task_list/${encodeURIComponent(ws)}/${encodeURIComponent(id)}`, {method:"DELETE"});
+      syncWorkspaces(result.workspaces_state);
+      await pollState(true);
+    } catch (e) { toast(e.message); }
+    finally { button.disabled = false; }
+  }
+
+  const skillForm = $("skill-form"), createForm = $("ws-create");
+  let detail, modalVersion = 0;
+  function wsStatus(message = "") {
+    $("ws-status").textContent = message;
+    $("ws-status").hidden = !message;
+  }
+
+  function showWsTab(id) {
+    for (const button of $("ws-tabs").children) {
+      const target = button.getAttribute("aria-controls");
+      button.disabled = !id || (!detail && target !== "ws-create");
+      button.setAttribute("aria-pressed", String(target === id));
+      $(target).hidden = target !== id;
+    }
+    wsStatus();
+  }
+
+  function editSkill(item) {
+    const fields = skillForm.elements;
+    fields.id.value = item?.id || "";
+    fields.id.readOnly = !!item;
+    fields.title.value = item?.title || "";
+    fields.content.value = item?.content || "";
+    const defaults = builtIns[detail.workspace.id];
+    $("skill-delete").hidden = !item || (Array.isArray(defaults) && defaults.includes(item.id));
+    for (const button of $("skill-list").children) {
+      button.setAttribute("aria-pressed", String(button.dataset.skill === item?.id));
+    }
+    wsStatus();
+  }
+
+  function showDocument(agents) {
+    $("ws-log").setAttribute("aria-pressed", String(!agents));
+    $("ws-agents").setAttribute("aria-pressed", String(agents));
+    $("ws-document").textContent = (agents ? detail.agents_md : detail.log_md) || "暂无内容";
+    $("ws-document").scrollTop = 0;
+  }
+
+  function listSkills(active) {
+    $("skill-list").innerHTML = detail.skills.map(s =>
+      `<button data-skill="${escapeHtml(s.id)}">${escapeHtml(s.title)}</button>`).join("");
+    editSkill(detail.skills.find(s => s.id === active));
+  }
+
+  async function openWorkspace() {
+    const version = ++modalVersion, ws = currentWs();
+    detail = null;
+    $("ws-title").textContent = "空间 / SOP";
+    createForm.reset();
+    showWsTab("");
+    wsStatus("正在读取空间…");
+    wsModal.showModal();
+    wsModal.scrollTop = 0;
+    try {
+      const data = await api(workspaceUrl(ws));
+      if (version !== modalVersion || !wsModal.open) return;
+      detail = data;
+      $("ws-title").textContent = data.workspace.name;
+      listSkills(skill.value);
+      showDocument(false);
+      $("ws-outputs").innerHTML = data.outputs.map(o =>
+        `<button class="mini-btn" data-file="${escapeHtml(o.name)}">${escapeHtml(o.name)}</button>`).join("") || "<small>暂无产出</small>";
+      showWsTab("ws-skills");
+    } catch (e) {
+      if (version === modalVersion) { showWsTab("ws-create"); wsStatus(e.message); }
+    }
+  }
+
+  async function saveSkill(remove = false) {
+    const fields = skillForm.elements, id = fields.id.value.trim(), title = fields.title.value.trim();
+    let content = fields.content.value.trim();
+    if (!remove && (!title || !content)) return wsStatus("请填写标题和 SOP 正文");
+    if (remove && !window.confirm("确认删除这项自定义技能？")) return;
+    const version = modalVersion, ws = detail.workspace.id;
+    const url = workspaceUrl(ws) + "/skills";
+    if (content.startsWith("#")) content = content.replace(/^#+[^\n]*/, () => "# " + title);
+    wsStatus("正在保存…");
+    try {
+      const result = remove ? await api(url + "/" + encodeURIComponent(id), {method:"DELETE"})
+        : await post(url, {id, title, content});
+      if (space.value === ws && skill.value === (result.skill?.id || id)) invalidate();
+      syncWorkspaces(result.workspaces_state);
+      pollState(true);
+      if (version !== modalVersion) return;
+      const changedId = result.skill?.id || id;
+      detail.skills = detail.skills.filter(s => s.id !== changedId);
+      if (!remove) detail.skills.push(result.skill);
+      listSkills(result.skill?.id);
+      wsStatus(remove ? "技能已删除" : "SOP 已保存");
+    } catch (e) { if (version === modalVersion) wsStatus(e.message); }
+  }
+
+  async function createWorkspace() {
+    const values = Object.fromEntries(new FormData(createForm));
+    if (!values.name.trim()) return wsStatus("请填写空间名称");
+    const version = modalVersion;
+    try {
+      const result = await post("/api/workspaces", values);
+      syncWorkspaces(result.workspaces_state);
+      if (version === modalVersion) {
+        selectWorkspace(result.workspace.id);
+        wsModal.close();
+        toast("已切换至" + result.workspace.name);
+      }
+      pollState(true);
+    } catch (e) { if (version === modalVersion) wsStatus(e.message); }
+  }
+
+  function bindWorkspaces() {
+    space.onchange = () => selectWorkspace(space.value);
+    skill.onchange = () => { desiredSkill = skill.value; invalidate(); };
+    useLog.onchange = () => invalidate();
+    toggle.onclick = () => { collapsed = !collapsed; expandQueue(); };
+    rows.onclick = queueAction;
+    $("btn-enqueue-task").onclick = enqueueTask;
+    $("btn-dispatch-list").onclick = dispatchQueue;
+    $("btn-ws-manage").onclick = openWorkspace;
+    $("ws-close").onclick = () => wsModal.close();
+    wsModal.onclose = () => { modalVersion++; };
+    for (const button of $("ws-tabs").children) {
+      button.onclick = () => showWsTab(button.getAttribute("aria-controls"));
+    }
+    $("skill-list").onclick = e => {
+      if (e.target.dataset.skill) editSkill(detail.skills.find(s => s.id === e.target.dataset.skill));
+    };
+    $("skill-new").onclick = () => { editSkill(); skillForm.elements.title.focus(); };
+    async function editWorkspace(action) {
+      const content = wsModal.querySelector(".dialog-content");
+      if (content.inert) return;
+      const focus = document.activeElement;
+      content.inert = true;
+      try { await action(); }
+      finally {
+        content.inert = false;
+        if (wsModal.open && content.contains(focus)) focus.focus({preventScroll:true});
+      }
+    }
+    $("skill-delete").onclick = () => editWorkspace(() => saveSkill(true));
+    skillForm.onsubmit = e => { e.preventDefault(); editWorkspace(saveSkill); };
+    $("ws-log").onclick = () => showDocument(false);
+    $("ws-agents").onclick = () => showDocument(true);
+    $("ws-outputs").onclick = e => {
+      if (e.target.dataset.file) openReport(e.target.dataset.file, detail.workspace.id);
+    };
+    for (const id of ids) createForm.elements.default_agent.add(new Option(seats[id].short, id));
+    createForm.onsubmit = e => { e.preventDefault(); editWorkspace(createWorkspace); };
+  }
+
   function draft() {
     const text = prompt.value.trim();
-    return {prompt:text, ...route(text), data_class:level.value || "sensitive", include_memory:memory.checked};
+    return {prompt:text, ...route(text), data_class:level.value || "sensitive", include_memory:memory.checked,
+      workspace_id:space.value || null, skill_id:skill.value || null, include_log:!!space.value && useLog.checked};
   }
   function describeRoute() {
     const box = $("route-preview");
-    const {prompt:text, mode, participants:p} = draft();
+    const {prompt:text, mode, participants:p, workspace_id, skill_id, include_log} = draft();
     level.parentElement.dataset.level = level.value;
     box.hidden = !text && state.recipient === "auto" && !memory.checked && level.value !== "sensitive";
     let path = p.map(id => seats[id].short).join(mode === "parallel" ? "、" : " → ");
@@ -477,6 +763,9 @@
     if (mode === "pipeline" && p.join() === teaching.join()) path = "WorkBuddy 起草 → Codex 精校";
     if (mode === "pipeline" && p.length < 2) path = "请选择至少两席";
     if (!text && state.recipient === "auto") path = "自动分派";
+    if (workspace_id) path += " · " + space.selectedOptions[0].text;
+    if (skill_id) path += " · " + skill.selectedOptions[0].text;
+    if (include_log) path += " · 空间 log";
     box.textContent = `→ 拟派给：${path} · ${level.selectedOptions[0]?.textContent || "未分级"}${memory.checked ? " · 附公开记忆" : ""} · ${level.value === "sensitive" ? "禁止派发" : "不代发消息"}`;
   }
 
@@ -534,7 +823,10 @@
         if (!preset(`请根据以下看板任务拟一份下一步建议，仅起草，不对外发送。\n${item.title}`, "auto", [], classification)) return;
         memory.checked = false;
         invalidate();
-      } else if (!preset(...templates[key])) return;
+      } else {
+        if (!preset(...templates[key])) return;
+        selectWorkspace("teaching", teachingSkills[key]);
+      }
       show("collab");
       prompt.focus({preventScroll:true});
       prompt.setSelectionRange(prompt.value.length, prompt.value.length);
@@ -545,6 +837,8 @@
   function checkButtons() {
     $("btn-start-collab").disabled = !state.ready || state.sending;
     $("btn-privacy-preview").disabled = state.sending;
+    $("btn-enqueue-task").disabled = state.sending || !state.ready;
+    $("btn-dispatch-list").disabled = !state.ready || dispatching || !pendingCount;
   }
 
   function showVerdict(result, task, seq) {
@@ -594,7 +888,7 @@
   async function submit(send, shortcut = null) {
     if (state.sending) return;
     if (send && !state.ready) return toast("正在连接办公室，请稍后再试");
-    const task = shortcut || draft();
+    const task = shortcut ? {...shortcut, workspace_id:null, skill_id:null, include_log:false} : draft();
     const {prompt:text, mode, participants, data_class, include_memory} = task;
     if (!text) { prompt.focus(); return toast("请先输入任务内容"); }
     if (send && (!modes[mode] || !participants.length || participants.some(id => !ids.includes(id)) ||
@@ -602,7 +896,8 @@
     if (shortcut) invalidate();
     const seq = ++previewSeq, version = revision;
     const confirmed_egress = !shortcut && confirmedKey === JSON.stringify(task);
-    const payload = {prompt:text, data_class, include_memory, confirmed_egress};
+    const payload = {prompt:text, data_class, include_memory, confirmed_egress,
+      workspace_id:task.workspace_id, skill_id:task.skill_id, include_log:task.include_log};
     state.sending = true;
     checkButtons();
     describeRoute();
@@ -616,7 +911,7 @@
           if (!preset(text, single ? participants[0] : "custom", single ? [] : participants,
                       data_class, single ? "pipeline" : mode)) return;
           memory.checked = false;
-          invalidate();
+          selectWorkspace("");
           show("collab", false);
         }
         showVerdict({...result, allowed:false}, task, previewSeq);
@@ -1055,14 +1350,16 @@
     }
   }
 
-  async function openReport(filename) {
+  async function openReport(filename, ws = "") {
     try {
-      const data = await api(`/api/workspace/${encodeURIComponent(filename)}`);
+      const base = ws ? workspaceUrl(ws) + "/outputs" : "/api/workspace";
+      const data = await api(`${base}/${encodeURIComponent(filename)}`);
       $("report-title").textContent = data.name;
       $("report-body").textContent = data.content;
       $("report-modal").showModal();
     } catch (e) {
-      toast("读取报告失败: " + e.message);
+      if (wsModal.open) wsStatus(e.message);
+      else toast("读取报告失败: " + e.message);
     }
   }
 
@@ -1300,6 +1597,7 @@
         state.sharedOffice = data.shared_office || state.sharedOffice;
         state.cliQueue = data.cli_queue || state.cliQueue;
         state.ready = true;
+        syncWorkspaces(data.workspaces_state);
         broadcast(stage.sync(state.agents, state.missions));
         renderSharedBoard();
         renderMissions();
@@ -1328,6 +1626,7 @@
 
   bindDialogs();
   bindNavigation();
+  bindWorkspaces();
   bindBrief();
   bindTools();
   pollState(true);

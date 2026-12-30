@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0f1522">
   <title>My Snezhnaya Palace · 至冬宫 AI 办公室</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261230-palace2">
-  <script defer src="/static/palace_diorama.js?v=20261230-palace2"></script>
-  <script defer src="/static/app.js?v=20261230-palace2"></script>
+  <link rel="stylesheet" href="/static/style.css?v=20261230-palace3">
+  <script defer src="/static/palace_diorama.js?v=20261230-palace3"></script>
+  <script defer src="/static/app.js?v=20261230-palace3"></script>
 </head>
 <body data-view="studio">
   <header class="top-bar">
@@ -64,6 +64,12 @@
             </div>
             <div id="participant-grid"></div>
           </div>
+          <div class="ws-strip">
+            <select id="ws-select" aria-label="隔离工作空间"><option value="">不绑定空间</option></select>
+            <select id="ws-skill-select" aria-label="挂载技能 SOP" disabled><option value="">不挂 Skill</option></select>
+            <label class="ws-log-toggle" title="自动注入当前空间最近 4 条已脱敏 log.md 跨轮记忆"><input id="ws-include-log" type="checkbox" checked disabled><span>空间 log</span></label>
+            <button id="btn-ws-manage" class="mini-btn" type="button">空间 / SOP</button>
+          </div>
           <div class="composer">
             <textarea id="collab-prompt" rows="3" placeholder="一句话 brief，发出去就执行..." aria-label="任务 brief" spellcheck="false"></textarea>
             <div id="route-preview" role="status" hidden></div>
@@ -80,11 +86,22 @@
                 <input id="collab-include-memory" type="checkbox" aria-label="附带已脱敏公开工作记忆"><span>记忆</span>
               </label>
               <button id="btn-privacy-preview" title="发送前隐私预检">预检</button>
+              <button id="btn-enqueue-task" type="button" title="加入当前空间任务队列 list">+ 队列</button>
               <button id="btn-start-collab" data-icon="send" disabled>发出</button>
             </div>
           </div>
           <div id="privacy-preview-box" class="privacy-preview" role="status" hidden></div>
         </div>
+
+        <section id="task-list-panel" class="task-list-card">
+          <div class="queue-head">
+            <button id="queue-toggle" type="button" aria-expanded="false" aria-controls="queue-rows" disabled>
+              <strong>空间队列 list</strong><span id="queue-space"></span><span id="queue-count">0</span>
+            </button>
+            <button id="btn-dispatch-list" class="mini-btn btn-dispatch" type="button" disabled>主脑分发</button>
+          </div>
+          <div id="queue-rows" hidden></div>
+        </section>
 
         <div id="shortcuts" aria-label="快捷派单">
           <button data-shortcut="lesson"><span data-icon="night"></span><b>明日教案包</b><small>18:00 教研联动</small></button>
@@ -210,6 +227,48 @@
       </div>
       <div id="provider-list"></div>
       <p id="provider-status" role="status"></p>
+    </div>
+  </dialog>
+  <dialog id="ws-modal" aria-labelledby="ws-title">
+    <div class="modal-header">
+      <h3 id="ws-title">空间 / SOP</h3>
+      <button id="ws-close" class="icon-btn" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-content">
+      <div class="action-row" id="ws-tabs" aria-label="空间管理">
+        <button aria-controls="ws-skills">Skills SOP</button>
+        <button aria-controls="ws-files">log.md 与产出</button>
+        <button aria-controls="ws-create">新建空间</button>
+      </div>
+      <p id="ws-status" role="status" hidden></p>
+      <section id="ws-skills" hidden>
+        <div id="skill-list" class="action-row"></div>
+        <form id="skill-form">
+          <input name="title" aria-label="技能标题" placeholder="技能标题" maxlength="80" required>
+          <input name="id" aria-label="技能 ID" placeholder="技能 ID（选填，小写英文、数字、短横线或下划线）">
+          <textarea name="content" aria-label="SOP 正文" rows="8" placeholder="SOP 正文 · 仅填写脱敏内容" required></textarea>
+          <div class="action-row">
+            <button class="btn-primary">保存 SOP</button>
+            <button type="button" id="skill-new">新建技能</button>
+            <button type="button" id="skill-delete" hidden>删除技能</button>
+          </div>
+        </form>
+      </section>
+      <section id="ws-files" hidden>
+        <div class="action-row">
+          <button id="ws-log">log.md</button><button id="ws-agents">AGENTS.md</button>
+        </div>
+        <pre id="ws-document"></pre>
+        <h3>空间产出</h3>
+        <div id="ws-outputs"></div>
+      </section>
+      <form id="ws-create" hidden>
+        <input name="name" aria-label="空间名称" placeholder="空间名称" required>
+        <input name="id" aria-label="空间 ID" placeholder="空间 ID（选填）">
+        <textarea name="description" aria-label="空间说明" rows="3" placeholder="空间说明（选填）"></textarea>
+        <label>默认成员 <select name="default_agent"></select></label>
+        <button class="btn-primary">创建并切换空间</button>
+      </form>
     </div>
   </dialog>
   <dialog id="report-modal" aria-labelledby="report-title">

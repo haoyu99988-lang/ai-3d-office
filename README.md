@@ -19,6 +19,10 @@
   | **豆包** | 创意策划、活动脑暴 & 实时情报 | 字节豆包 CLI 无头直连 |
   | **AGY · Claude** | 红蓝漏洞审计 & 质量终审 | 双会话 / Claude Code CLI |
 - **一键派单与流转模式**：支持**自动分派**、**单席直派**、**五席并行头脑风暴**、**自定义接力流水线**及**红蓝双审**。
+- **晓舟模式隔离工作空间（`workspaces/` + `skills/` + `list` + `log.md`）**：
+  - 按业务线目录隔离（预置「教学与教研」「开发与排障」「文案与情报」3 个空间，支持界面一键新建），各自拥有独立 `AGENTS.md`、`skills/*.md`、`list.json`、`outputs/` 与 `log.md`；
+  - 空间级写入锁防止并发任务改写同一文件撞车；
+  - 结构化任务队列 `list` 支持连续攒入多条任务，由主中枢「只分发、不乱改规划」一键批跑，执行完毕即释放会话上下文并自动沉淀 3 行脱敏摘要到该空间 `log.md`（下一棒仅按需读取最近 3–5 条，既共脑又省 Token）。
 - **本地隐私出境门禁（`p0_core.py` & `handoff_validator.py`）**：
   - 数据分级强制管控（`public` / `internal` / `sensitive`），阻断密钥、证件/手机号、聊天原文外泄；
   - 发送前支持「隐私预检」与「一键剔除冲突段落」；
@@ -52,7 +56,7 @@ python3 server.py
 
 ## 运行测试
 
-项目内置 66 项单元测试，覆盖隐私出境门禁、二次拼接漂移拦截、跨端交接协议校验、工作记忆脱敏同步与局域网安全鉴权：
+项目内置 73 项单元测试，覆盖隐私出境门禁、二次拼接漂移拦截、跨端交接协议校验、工作空间/技能/队列/`log.md` 并发与安全机制、工作记忆脱敏同步与局域网安全鉴权：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -63,9 +67,11 @@ python3 -m unittest discover -s tests -v
 ```text
 ai-3d-office/
 ├── server.py                  # Flask 本机协同服务端（发现、调用、安全鉴权、API）
+├── workspace_engine.py        # 晓舟模式工作空间引擎（隔离目录、Skills、list 队列、log.md、并发锁）
 ├── p0_core.py                 # 隐私出境门禁、冲突剥离、并发队列与决策存储
 ├── handoff_validator.py       # 共享看板与跨 AI 交接单严格校验器
 ├── watch_shared_wakeup.py     # 零 Token 共享文件夹事件唤醒监听器
+├── workspaces/                # 预置隔离工作空间（teaching / engineering / creative + skills/*.md）
 ├── static/
 │   ├── index.html             # 桌面 + 移动端自适应单页应用
 │   ├── style.css              # 至冬宫深邃极光主题样式

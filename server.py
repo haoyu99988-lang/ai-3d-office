@@ -29,10 +29,13 @@ from flask import Flask, jsonify, make_response, redirect, request, send_from_di
 
 import handoff_validator
 import p0_core
+import workspace_engine
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 WORKSPACE_DIR = BASE_DIR / "shared_workspace"
+WORKSPACES_DIR = BASE_DIR / "workspaces"
+WORKSPACE_ENGINE = workspace_engine.WorkspaceEngine(WORKSPACES_DIR)
 CLAUDE_INBOX_DIR = WORKSPACE_DIR / "claude_inbox"
 CLAUDE_OUTBOX_DIR = WORKSPACE_DIR / "claude_outbox"
 AI_AGENT_SHARED_DIR = Path.home() / "Downloads" / "AI_Agent_Shared"
@@ -1684,6 +1687,34 @@ def sync_done_tasks_to_working_memory(shared_dir=None, max_entries=10):
     return {"synced": len(entries), "skipped": skipped, "written": written}
 
 
+def assemble_full_prompt(
+    prompt,
+    agent_id,
+    include_memory=False,
+    workspace_id=None,
+    skill_id=None,
+    include_log=False,
+):
+    """Assemble optional workspace contract/skill/log.md + opt-in shared memory BEFORE final egress gate."""
+    working = prompt
+    if workspace_id:
+        try:
+            working, _ = WORKSPACE_ENGINE.assemble_prompt(
+                working,
+                workspace_id=workspace_id,
+                skill_id=skill_id,
+                include_log=include_log,
+            )
+        except Exception:
+            pass
+    return enrich_prompt_with_memory(
+        working,
+        agent_id,
+        include_memory=include_memory,
+        confirmed_egress=False,
+    )
+
+
 def execute_agent_task(
     agent_id,
     prompt,
@@ -1695,6 +1726,9 @@ def execute_agent_task(
     confirmed_egress=False,
     step_ref=None,
     base_prompt=None,
+    workspace_id=None,
+    skill_id=None,
+    include_log=False,
 ):
     """Execute a task on any agent — enforces P1-1 final privacy egress gate (incl. antigravity) & <=2 concurrency."""
     if agent_id not in AGENTS_BY_ID:
@@ -1707,12 +1741,14 @@ def execute_agent_task(
     providers = load_providers()
     has_custom_api = bool(providers.get(agent_id, {}).get("api_key"))
 
-    # Assemble opt-in sanitized working memory BEFORE final egress gate (default OFF; memory never inherits confirmation)
-    exec_prompt = enrich_prompt_with_memory(
+    # Assemble workspace SOP / log.md + opt-in sanitized working memory BEFORE final egress gate
+    exec_prompt = assemble_full_prompt(
         prompt,
         agent_id,
         include_memory=include_memory,
-        confirmed_egress=False,
+        workspace_id=workspace_id,
+        skill_id=skill_id,
+        include_log=include_log,
     )
 
     # P1-1 + P0-2 + P0-5: Enforce final secondary privacy egress gate on ALL agents (including antigravity brief!)
@@ -2029,8 +2065,43 @@ def save_mission_markdown(mission):
             out_txt = "【该步骤产出触发隐私红线，写入共享工作区前已自动脱敏隐藏】"
         lines.append(out_txt)
         lines.append("")
-    fpath.write_text("\n".join(lines), encoding="utf-8")
+    md_text = "\n".join(lines)
+    fpath.write_text(md_text, encoding="utf-8")
     mission["report_file"] = fname
+    ws_id = mission.get("workspace_id")
+    if ws_id:
+        try:
+            WORKSPACE_ENGINE.save_output_file(ws_id, fname, md_text)
+            mission["workspace_output_file"] = fname
+            # Extract compact 1-line summary from last completed output
+            summary_src = ""
+            for st in reversed(mission.get("steps") or []):
+                if st.get("status") == "done" and st.get("output"):
+                    summary_src = st["output"].strip().splitlines()[0]
+                    break
+            WORKSPACE_ENGINE.append_log_entry(
+                ws_id,
+                mission["id"],
+                mission.get("status") or "completed",
+                mission.get("participants") or [],
+                skill_id=mission.get("skill_id"),
+                output_file=fname,
+                summary=summary_src or safe_prompt[:100],
+            )
+            q_item_id = mission.get("queue_item_id")
+            if q_item_id:
+                q_status = "done" if mission.get("status") == "completed" else (
+                    "waiting_handoff" if mission.get("status") == "waiting_handoff" else "error"
+                )
+                WORKSPACE_ENGINE.update_queue_item(
+                    ws_id,
+                    q_item_id,
+                    status=q_status,
+                    mission_id=mission["id"],
+                    output_file=fname,
+                )
+        except Exception:
+            pass
     append_working_memory(mission)
     try:
         MISSIONS_CACHE_FILE.write_text(json.dumps(list(MISSIONS.values())[-15:], ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2050,6 +2121,9 @@ def run_mission_worker(mission_id, resume_from_index=0):
         data_class = mission.get("data_class")
         include_memory = bool(mission.get("include_memory", False))
         confirmed_egress = bool(mission.get("confirmed_egress", False))
+        workspace_id = mission.get("workspace_id")
+        skill_id = mission.get("skill_id")
+        include_log = bool(mission.get("include_log", False))
 
     if mode == "parallel":
         # Run all participants concurrently (heavy CLIs are automatically bounded <=2 by HEAVY_CLI_QUEUE!)
@@ -2078,6 +2152,9 @@ def run_mission_worker(mission_id, resume_from_index=0):
                 confirmed_egress=confirmed_egress,
                 step_ref=step,
                 base_prompt=prompt,
+                workspace_id=workspace_id,
+                skill_id=skill_id,
+                include_log=include_log,
             )
             with STATE_LOCK:
                 step["status"] = res["status"]
@@ -2230,6 +2307,7 @@ def api_state():
             "missions": list(MISSIONS.values())[-12:][::-1],
             "shared_office": get_formatted_shared_office(),
             "cli_queue": HEAVY_CLI_QUEUE.snapshot(),
+            "workspaces_state": WORKSPACE_ENGINE.snapshot(),
         }
     return jsonify(payload)
 
@@ -2366,22 +2444,18 @@ def api_rollcall():
     return jsonify({"ok": True, "message": "全员点名已启动"})
 
 
-@app.route("/api/agent/<agent_id>/run", methods=["POST"])
-def api_run_agent(agent_id):
-    if agent_id not in AGENTS_BY_ID:
-        return jsonify({"error": "unknown agent"}), 404
-    body = request.get_json(force=True, silent=True) or {}
-    prompt = (body.get("prompt") or "").strip()
-    data_class = body.get("data_class")
-    include_memory = bool(body.get("include_memory", False))
-    confirmed_egress = bool(body.get("confirmed_egress", False))
-    if not prompt:
-        return jsonify({"error": "prompt is required"}), 400
-
-    egress = p0_core.validate_final_egress(prompt, data_class=data_class, confirmed_egress=confirmed_egress, base_prompt=prompt)
-    if not egress["allowed"]:
-        return jsonify({"error": "；".join(egress["reasons"]), "privacy": egress}), 400
-
+def _start_single_mission(
+    agent_id,
+    prompt,
+    *,
+    data_class=None,
+    include_memory=False,
+    confirmed_egress=False,
+    workspace_id=None,
+    skill_id=None,
+    include_log=False,
+    queue_item_id=None,
+):
     job_id = uuid.uuid4().hex[:8]
     mission = {
         "id": job_id,
@@ -2391,6 +2465,10 @@ def api_run_agent(agent_id):
         "data_class": data_class if data_class in p0_core.VALID_DATA_CLASSES else "sensitive",
         "include_memory": include_memory,
         "confirmed_egress": confirmed_egress,
+        "workspace_id": workspace_id or None,
+        "skill_id": skill_id or None,
+        "include_log": bool(include_log),
+        "queue_item_id": queue_item_id or None,
         "participants": [agent_id],
         "status": "running",
         "created_at": now_str(),
@@ -2412,6 +2490,9 @@ def api_run_agent(agent_id):
             include_memory=include_memory,
             confirmed_egress=confirmed_egress,
             step_ref=mission["steps"][0],
+            workspace_id=workspace_id,
+            skill_id=skill_id,
+            include_log=include_log,
         )
         with STATE_LOCK:
             step = mission["steps"][0]
@@ -2427,30 +2508,22 @@ def api_run_agent(agent_id):
             bump_state_version()
 
     threading.Thread(target=worker, daemon=True).start()
-    return jsonify({"ok": True, "mission_id": job_id})
+    return mission
 
 
-@app.route("/api/collaborate", methods=["POST"])
-def api_collaborate():
-    body = request.get_json(force=True, silent=True) or {}
-    prompt = (body.get("prompt") or "").strip()
-    mode = body.get("mode") or "parallel"
-    participants = body.get("participants") or ["antigravity", "codex"]
-    participants = [p for p in participants if p in AGENTS_BY_ID]
-    data_class = body.get("data_class")
-    include_memory = bool(body.get("include_memory", False))
-    confirmed_egress = bool(body.get("confirmed_egress", False))
-    if not prompt:
-        return jsonify({"error": "请输入协同任务内容"}), 400
-    if not participants:
-        return jsonify({"error": "请至少选择一位 AI 同事"}), 400
-
-    # P0/P1 Privacy Egress Gate enforced on ALL participants (including antigravity brief!)
-    egress = p0_core.validate_final_egress(prompt, data_class=data_class, confirmed_egress=confirmed_egress, base_prompt=prompt)
-    if not egress["allowed"]:
-        add_log("privacy_block", "antigravity", f"隐私门禁拦截协同任务 ({egress['effective_class']})", "；".join(egress["reasons"]))
-        return jsonify({"error": "；".join(egress["reasons"]), "privacy": egress}), 400
-
+def _start_collab_mission(
+    prompt,
+    mode,
+    participants,
+    *,
+    data_class=None,
+    include_memory=False,
+    confirmed_egress=False,
+    workspace_id=None,
+    skill_id=None,
+    include_log=False,
+    queue_item_id=None,
+):
     mode_labels = {
         "parallel": "并行头脑风暴 (圆桌会议)",
         "pipeline": "接力流水线 (逐棒传递)",
@@ -2465,6 +2538,10 @@ def api_collaborate():
         "data_class": data_class if data_class in p0_core.VALID_DATA_CLASSES else "sensitive",
         "include_memory": include_memory,
         "confirmed_egress": confirmed_egress,
+        "workspace_id": workspace_id or None,
+        "skill_id": skill_id or None,
+        "include_log": bool(include_log),
+        "queue_item_id": queue_item_id or None,
         "participants": participants,
         "status": "running",
         "created_at": now_str(),
@@ -2481,7 +2558,93 @@ def api_collaborate():
 
     add_log("mission", "antigravity", f"启动多AI协同 [{mission['mode_label']}] ({len(participants)} 位成员 · 分级:{mission['data_class']})", prompt[:160])
     threading.Thread(target=run_mission_worker, args=(mission_id, 0), daemon=True).start()
-    return jsonify({"ok": True, "mission_id": mission_id, "mission": mission})
+    return mission
+
+
+@app.route("/api/agent/<agent_id>/run", methods=["POST"])
+def api_run_agent(agent_id):
+    if agent_id not in AGENTS_BY_ID:
+        return jsonify({"error": "unknown agent"}), 404
+    body = request.get_json(force=True, silent=True) or {}
+    prompt = (body.get("prompt") or "").strip()
+    data_class = body.get("data_class")
+    include_memory = bool(body.get("include_memory", False))
+    confirmed_egress = bool(body.get("confirmed_egress", False))
+    workspace_id = (body.get("workspace_id") or "").strip() or None
+    skill_id = (body.get("skill_id") or "").strip() or None
+    include_log = bool(body.get("include_log", False))
+    if not prompt:
+        return jsonify({"error": "prompt is required"}), 400
+
+    assembled = assemble_full_prompt(
+        prompt,
+        agent_id,
+        include_memory=include_memory,
+        workspace_id=workspace_id,
+        skill_id=skill_id,
+        include_log=include_log,
+    )
+    egress = p0_core.validate_final_egress(assembled, data_class=data_class, confirmed_egress=confirmed_egress, base_prompt=prompt)
+    if not egress["allowed"]:
+        return jsonify({"error": "；".join(egress["reasons"]), "privacy": egress}), 400
+
+    mission = _start_single_mission(
+        agent_id,
+        prompt,
+        data_class=data_class,
+        include_memory=include_memory,
+        confirmed_egress=confirmed_egress,
+        workspace_id=workspace_id,
+        skill_id=skill_id,
+        include_log=include_log,
+    )
+    return jsonify({"ok": True, "mission_id": mission["id"]})
+
+
+@app.route("/api/collaborate", methods=["POST"])
+def api_collaborate():
+    body = request.get_json(force=True, silent=True) or {}
+    prompt = (body.get("prompt") or "").strip()
+    mode = body.get("mode") or "parallel"
+    participants = body.get("participants") or ["antigravity", "codex"]
+    participants = [p for p in participants if p in AGENTS_BY_ID]
+    data_class = body.get("data_class")
+    include_memory = bool(body.get("include_memory", False))
+    confirmed_egress = bool(body.get("confirmed_egress", False))
+    workspace_id = (body.get("workspace_id") or "").strip() or None
+    skill_id = (body.get("skill_id") or "").strip() or None
+    include_log = bool(body.get("include_log", False))
+    if not prompt:
+        return jsonify({"error": "请输入协同任务内容"}), 400
+    if not participants:
+        return jsonify({"error": "请至少选择一位 AI 同事"}), 400
+
+    # P0/P1 Privacy Egress Gate enforced on ALL participants (including workspace skill/log.md!)
+    assembled = assemble_full_prompt(
+        prompt,
+        participants[0],
+        include_memory=include_memory,
+        workspace_id=workspace_id,
+        skill_id=skill_id,
+        include_log=include_log,
+    )
+    egress = p0_core.validate_final_egress(assembled, data_class=data_class, confirmed_egress=confirmed_egress, base_prompt=prompt)
+    if not egress["allowed"]:
+        add_log("privacy_block", "antigravity", f"隐私门禁拦截协同任务 ({egress['effective_class']})", "；".join(egress["reasons"]))
+        return jsonify({"error": "；".join(egress["reasons"]), "privacy": egress}), 400
+
+    mission = _start_collab_mission(
+        prompt,
+        mode,
+        participants,
+        data_class=data_class,
+        include_memory=include_memory,
+        confirmed_egress=confirmed_egress,
+        workspace_id=workspace_id,
+        skill_id=skill_id,
+        include_log=include_log,
+    )
+    return jsonify({"ok": True, "mission_id": mission["id"], "mission": mission})
 
 
 def complete_handoff_step(mission_id, agent_id, reply_text, engine_label="desktop-bridge (已回传)"):
@@ -2786,11 +2949,16 @@ def api_privacy_preview():
     data_class = body.get("data_class")
     include_memory = bool(body.get("include_memory", False))
     confirmed_egress = bool(body.get("confirmed_egress", False))
-    assembled = enrich_prompt_with_memory(
+    workspace_id = (body.get("workspace_id") or "").strip() or None
+    skill_id = (body.get("skill_id") or "").strip() or None
+    include_log = bool(body.get("include_log", False))
+    assembled = assemble_full_prompt(
         prompt,
         "codex",
         include_memory=include_memory,
-        confirmed_egress=False,
+        workspace_id=workspace_id,
+        skill_id=skill_id,
+        include_log=include_log,
     )
     res = p0_core.validate_final_egress(
         assembled,
@@ -2860,6 +3028,200 @@ def api_memory():
             "default_egress": False,
         }
     )
+
+
+@app.route("/api/workspaces", methods=["GET", "POST"])
+def api_workspaces():
+    if request.method == "GET":
+        return jsonify(WORKSPACE_ENGINE.snapshot())
+    body = request.get_json(force=True, silent=True) or {}
+    name = (body.get("name") or "").strip()
+    ws_id = (body.get("id") or "").strip() or None
+    description = (body.get("description") or "").strip()
+    default_agent = (body.get("default_agent") or "antigravity").strip()
+    if default_agent not in AGENTS_BY_ID:
+        default_agent = "antigravity"
+    try:
+        detail = WORKSPACE_ENGINE.create_workspace(
+            name=name,
+            workspace_id=ws_id,
+            description=description,
+            default_agent=default_agent,
+        )
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    bump_state_version()
+    add_log("config", "antigravity", f"新建隔离工作空间：{detail['workspace']['name']} ({detail['workspace']['id']})")
+    return jsonify({"ok": True, **detail, "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+
+
+@app.route("/api/workspaces/<ws_id>", methods=["GET"])
+def api_workspace_detail(ws_id):
+    try:
+        return jsonify(WORKSPACE_ENGINE.get_workspace_detail(ws_id))
+    except (ValueError, FileNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e)}), 404
+
+
+@app.route("/api/workspaces/<ws_id>/skills", methods=["POST"])
+def api_workspace_save_skill(ws_id):
+    body = request.get_json(force=True, silent=True) or {}
+    try:
+        skill = WORKSPACE_ENGINE.save_skill(
+            ws_id,
+            title=body.get("title") or "",
+            content=body.get("content") or "",
+            skill_id=body.get("id") or None,
+        )
+    except (ValueError, FileNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    bump_state_version()
+    add_log("config", "antigravity", f"更新工作空间 `{ws_id}` 技能 SOP：{skill['title']} ({skill['id']})")
+    return jsonify({"ok": True, "skill": skill, "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+
+
+@app.route("/api/workspaces/<ws_id>/skills/<skill_id>", methods=["DELETE"])
+def api_workspace_delete_skill(ws_id, skill_id):
+    try:
+        deleted = WORKSPACE_ENGINE.delete_skill(ws_id, skill_id)
+    except (ValueError, FileNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    if not deleted:
+        return jsonify({"ok": False, "error": "Skill 不存在"}), 404
+    bump_state_version()
+    return jsonify({"ok": True, "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+
+
+@app.route("/api/workspaces/<ws_id>/outputs/<filename>", methods=["GET"])
+def api_workspace_output_file(ws_id, filename):
+    try:
+        return jsonify(WORKSPACE_ENGINE.read_output_file(ws_id, filename))
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": "输出文件不存在"}), 404
+
+
+@app.route("/api/task_list", methods=["GET", "POST"])
+def api_task_list():
+    if request.method == "GET":
+        ws_id = (request.args.get("workspace_id") or "").strip() or None
+        try:
+            items = WORKSPACE_ENGINE.list_queue(ws_id)
+        except (ValueError, FileNotFoundError) as e:
+            return jsonify({"ok": False, "error": str(e)}), 404
+        return jsonify({"items": items, "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+    body = request.get_json(force=True, silent=True) or {}
+    ws_id = (body.get("workspace_id") or "teaching").strip()
+    participants = [p for p in (body.get("participants") or []) if p in AGENTS_BY_ID]
+    mode = (body.get("mode") or ("single" if len(participants) <= 1 else "pipeline")).strip()
+    try:
+        item = WORKSPACE_ENGINE.enqueue_task(
+            ws_id,
+            body.get("prompt") or "",
+            title=body.get("title") or "",
+            skill_id=(body.get("skill_id") or "").strip() or None,
+            mode=mode,
+            participants=participants or None,
+            data_class=body.get("data_class") or "internal",
+            include_log=bool(body.get("include_log", True)),
+        )
+    except (ValueError, FileNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    bump_state_version()
+    add_log("queue", "antigravity", f"已加入 `{ws_id}` 任务队列 list #{item['seq']}：{item['title']}")
+    return jsonify({"ok": True, "item": item, "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+
+
+@app.route("/api/task_list/<ws_id>/<item_id>", methods=["DELETE"])
+def api_task_list_delete(ws_id, item_id):
+    try:
+        ok = WORKSPACE_ENGINE.delete_queue_item(ws_id, item_id)
+    except (ValueError, FileNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    if not ok:
+        return jsonify({"ok": False, "error": "队列项不存在"}), 404
+    bump_state_version()
+    return jsonify({"ok": True, "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+
+
+@app.route("/api/task_list/dispatch", methods=["POST"])
+def api_task_list_dispatch():
+    """Main-agent dispatch-only runner: drains pending items from workspace list.json without rewriting plans."""
+    body = request.get_json(force=True, silent=True) or {}
+    ws_id = (body.get("workspace_id") or "teaching").strip()
+    max_items = int(body.get("max_items") or 3)
+    confirmed_egress = bool(body.get("confirmed_egress", False))
+    try:
+        claimed = WORKSPACE_ENGINE.claim_pending_items(ws_id, max_items=max_items)
+    except (ValueError, FileNotFoundError) as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    if not claimed:
+        return jsonify({"ok": True, "dispatched": [], "blocked": [], "message": "当前工作空间队列中没有待分发任务", "workspaces_state": WORKSPACE_ENGINE.snapshot()})
+
+    dispatched = []
+    blocked = []
+    for item in claimed:
+        parts = [p for p in (item.get("participants") or []) if p in AGENTS_BY_ID] or ["antigravity"]
+        mode = item.get("mode") or ("single" if len(parts) == 1 else "pipeline")
+        if mode != "single" and len(parts) < 2:
+            mode = "single"
+        assembled = assemble_full_prompt(
+            item["prompt"],
+            parts[0],
+            include_memory=False,
+            workspace_id=ws_id,
+            skill_id=item.get("skill_id"),
+            include_log=bool(item.get("include_log", True)),
+        )
+        egress = p0_core.validate_final_egress(
+            assembled,
+            data_class=item.get("data_class"),
+            confirmed_egress=confirmed_egress,
+            base_prompt=item["prompt"],
+        )
+        if not egress["allowed"]:
+            err = "；".join(egress.get("reasons") or ["隐私门禁拦截"])
+            WORKSPACE_ENGINE.update_queue_item(ws_id, item["id"], status="blocked", error=err)
+            blocked.append({"id": item["id"], "seq": item["seq"], "title": item["title"], "error": err, "privacy": egress})
+            add_log("privacy_block", "antigravity", f"队列分发拦截 `{ws_id}` #{item['seq']}", err)
+            continue
+        if mode == "single":
+            mission = _start_single_mission(
+                parts[0],
+                item["prompt"],
+                data_class=item.get("data_class"),
+                include_memory=False,
+                confirmed_egress=confirmed_egress,
+                workspace_id=ws_id,
+                skill_id=item.get("skill_id"),
+                include_log=bool(item.get("include_log", True)),
+                queue_item_id=item["id"],
+            )
+        else:
+            mission = _start_collab_mission(
+                item["prompt"],
+                mode,
+                parts,
+                data_class=item.get("data_class"),
+                include_memory=False,
+                confirmed_egress=confirmed_egress,
+                workspace_id=ws_id,
+                skill_id=item.get("skill_id"),
+                include_log=bool(item.get("include_log", True)),
+                queue_item_id=item["id"],
+            )
+        WORKSPACE_ENGINE.update_queue_item(ws_id, item["id"], status="running", mission_id=mission["id"])
+        dispatched.append({"id": item["id"], "seq": item["seq"], "title": item["title"], "mission_id": mission["id"]})
+
+    bump_state_version()
+    return jsonify({
+        "ok": True,
+        "dispatched": dispatched,
+        "blocked": blocked,
+        "message": f"主脑已分发 {len(dispatched)} 条队列任务" + (f"（{len(blocked)} 条被隐私门禁拦截）" if blocked else ""),
+        "workspaces_state": WORKSPACE_ENGINE.snapshot(),
+    })
 
 
 @app.route("/api/workspace", methods=["GET"])

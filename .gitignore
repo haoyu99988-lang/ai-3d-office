@@ -1,5 +1,8 @@
 # Local runtime state, personal outputs & private agent instructions
 shared_workspace/
+workspaces/*/outputs/
+workspaces/*/log.md
+workspaces/*/list.json
 AGENTS.md
 .missions_cache.json
 *.log
