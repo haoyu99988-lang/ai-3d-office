@@ -1,0 +1,32 @@
+# Local runtime state, personal outputs & private agent instructions
+shared_workspace/
+AGENTS.md
+.missions_cache.json
+*.log
+
+# Python & macOS artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Secrets & local overrides
+.env
+.env.*
+*.pem
+*.key
+*_providers.json
+*_lan_token*
+
+# Legacy / local-only scratch assets not used by Snezhnaya Palace UI
+gpu_bench_30m.py
+一键登录Kimi独立直连.command
+static/snezhnaya_diorama.jpg
+static/office3d.js
+static/pixel_office.js
+static/vendor/
+static/icons/

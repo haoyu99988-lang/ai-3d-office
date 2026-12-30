@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0f1522">
+  <title>My Snezhnaya Palace · 至冬宫 AI 办公室</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261230-palace2">
+  <script defer src="/static/palace_diorama.js?v=20261230-palace2"></script>
+  <script defer src="/static/app.js?v=20261230-palace2"></script>
+</head>
+<body data-view="studio">
+  <header class="top-bar">
+    <div class="brand">
+      <svg class="crystal" viewBox="-32 -32 64 64" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true">
+        <defs><g id="branch"><path d="M0 -31 4 -18 0 -8 -4 -18Z" fill="#8edaff" fill-opacity=".32"/><path d="m-9 -21 9 7 9 -7M0 -26V-8L7 -4 13 -8" stroke-width="1.6"/></g></defs>
+        <use href="#branch"/><use href="#branch" transform="rotate(60)"/><use href="#branch" transform="rotate(120)"/>
+        <use href="#branch" transform="rotate(180)"/><use href="#branch" transform="rotate(240)"/><use href="#branch" transform="rotate(300)"/>
+        <path fill="white" d="M0 -4 3 0 0 4 -3 0Z"/>
+      </svg>
+      <div>
+        <h1><span lang="en">My Snezhnaya Palace</span><small> · 至冬宫 AI 办公室</small></h1>
+        <button id="top-decisions-pill" title="查看待拍板事项"><i></i><span id="live-status-text" aria-live="polite">Muse：正在连接办公室…</span></button>
+      </div>
+    </div>
+    <div class="top-actions" aria-label="办公室工具">
+      <button id="btn-mobile-connect" data-icon="phone" aria-label="手机直连" title="手机直连"><span>手机直连</span></button>
+      <button id="btn-providers" data-icon="plug" aria-label="直连中心" title="直连中心"><span>直连中心</span></button>
+      <button id="btn-quiet" data-icon="bell" aria-label="安静办公" title="安静办公，关闭台词气泡" aria-pressed="false"><span>安静</span></button>
+      <button id="btn-power-mode" data-icon="leaf" aria-label="极简省电" title="极简省电，切换文字席位" aria-pressed="false"><span>省电</span></button>
+      <button id="btn-office-sleep" data-icon="moon" aria-label="休眠" title="办公室休眠"><span>休眠</span></button>
+    </div>
+  </header>
+
+  <main>
+    <section id="canvas-wrap" aria-label="至冬宫六席微缩大殿">
+      <div id="palace-stage" role="group" aria-label="选择收件人，按 Esc 恢复自动分派">
+        <img id="palace-image" alt="至冬宫六席微缩大殿" width="864" height="1152" fetchpriority="high">
+        <canvas id="office-canvas" hidden width="0" height="0" aria-hidden="true"></canvas>
+        <output hidden></output>
+      </div>
+      <nav id="mobile-nav" aria-label="主导航">
+        <button data-view="studio" data-icon="palace" aria-current="page">至冬宫</button>
+        <button data-view="collab" data-icon="chat">派单</button>
+        <button data-view="decisions" data-icon="scales">拍板<span id="mobile-pending"></span></button>
+        <button data-view="board" data-icon="board">看板</button>
+        <button data-view="more" data-icon="more">更多</button>
+      </nav>
+    </section>
+
+    <div id="right-panel">
+      <section id="tab-collab" class="panel" aria-label="派单与成稿">
+        <div class="brief" id="brief">
+          <div class="recipient">
+            <div id="recipient-avatar"></div>
+            <div><h2 id="recipient-title">Antigravity 自动分派</h2><p id="recipient-intro"></p></div>
+            <span class="flourish" aria-hidden="true">✦</span>
+          </div>
+          <div id="custom-route" hidden>
+            <div class="row-between">
+              <span id="route-order">按点选顺序接力</span>
+              <button class="mini-btn" id="dual-review">Gemini 建档 → Claude 双审</button>
+              <button class="mini-btn" id="clear-route">清空</button>
+            </div>
+            <div id="participant-grid"></div>
+          </div>
+          <div class="composer">
+            <textarea id="collab-prompt" rows="3" placeholder="一句话 brief，发出去就执行..." aria-label="任务 brief" spellcheck="false"></textarea>
+            <div id="route-preview" role="status" hidden></div>
+            <div class="toolbar">
+              <button id="recipient-picker" aria-expanded="false" aria-controls="recipient-menu" title="选择收件人" data-icon="users"><span>自动分派</span></button>
+              <label class="level" data-icon="shield">
+                <select id="collab-data-class" aria-label="数据分级">
+                  <option value="public">公开无敏</option>
+                  <option value="internal" selected>内部脱敏</option>
+                  <option value="sensitive">机密禁出境</option>
+                </select>
+              </label>
+              <label class="memory-toggle" title="显式附带已脱敏公开工作记忆，默认关闭">
+                <input id="collab-include-memory" type="checkbox" aria-label="附带已脱敏公开工作记忆"><span>记忆</span>
+              </label>
+              <button id="btn-privacy-preview" title="发送前隐私预检">预检</button>
+              <button id="btn-start-collab" data-icon="send" disabled>发出</button>
+            </div>
+          </div>
+          <div id="privacy-preview-box" class="privacy-preview" role="status" hidden></div>
+        </div>
+
+        <div id="shortcuts" aria-label="快捷派单">
+          <button data-shortcut="lesson"><span data-icon="night"></span><b>明日教案包</b><small>18:00 教研联动</small></button>
+          <button data-shortcut="quiz"><span data-icon="target"></span><b>一题变微测</b><small>错题梯度变式</small></button>
+          <button data-shortcut="reflect"><span data-icon="write"></span><b>课后三分钟反思</b><small>梳理亮点与卡点</small></button>
+          <button data-shortcut="next"><span data-icon="fish"></span><b>再捞一件小事</b><small>从真实待办中挑选</small></button>
+        </div>
+        <div class="row-between feed-head">
+          <h2 data-icon="layers">成稿与进度 <span id="mission-count"></span></h2>
+          <div id="feed-filters" hidden>
+            <button data-filter="all" aria-pressed="true">全部</button>
+            <button data-filter="active" aria-pressed="false">进行中</button>
+            <button data-filter="completed" aria-pressed="false">已完成</button>
+          </div>
+        </div>
+        <div id="missions-list"></div>
+        <div class="empty-feed" id="empty-feed">
+          <svg viewBox="0 0 180 90" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M1 53h47m84 0h47M18 60h29m86 0h29M38 36h9m86 0h12" opacity=".35"/>
+            <path d="M56 39 90 15l34 24v35H56z" fill="#24364c"/>
+            <path d="M64 44V26h52v18L90 62z" fill="#314762"/>
+            <path d="m56 39 34 23 34-23M56 74l27-17m41 17L97 57"/>
+            <path d="m90 32 2.5 7 7 2.5-7 2.5-2.5 7-2.5-7-7-2.5 7-2.5zM43 14v10m-5-5h10m89 47v8m-4-4h8M128 12l1.5 5 5 1.5-5 1.5-1.5 5-1.5-5-5-1.5 5-1.5z" fill="#aed8ff" stroke="#aed8ff"/>
+          </svg>
+          <strong id="empty-title">正在连接办公室…</strong>
+          <p id="empty-copy"></p>
+        </div>
+      </section>
+
+      <section id="tab-decisions" class="panel drawer" hidden>
+        <div class="row-between"><h2 data-icon="scales">待 Yuu 拍板</h2><button class="close-drawer" aria-label="返回至冬宫">×</button></div>
+        <p id="decision-summary"></p>
+        <div id="decision-drawer"></div>
+      </section>
+      <section id="tab-board" class="panel drawer" hidden>
+        <div class="row-between"><h2 data-icon="board">共享看板</h2><button class="close-drawer" aria-label="返回至冬宫">×</button></div>
+        <div class="row-between">
+          <span class="sub">AI_Agent_Shared · 只读</span>
+          <button class="mini-btn" id="btn-open-shared-dir">打开目录 ↗</button>
+        </div>
+        <div class="metrics"><span id="patrol-status-badge"></span><span id="queue-budget-badge"></span></div>
+        <h3>今日截止与风险</h3>
+        <div id="board-deadlines-list"></div>
+        <h3>任务看板</h3>
+        <div id="kanban-grid"></div>
+        <h3>全员共享记忆 <small>只读 · 默认不附带</small></h3>
+        <div id="memory-cards"></div>
+      </section>
+      <section id="tab-more" class="panel drawer" hidden>
+        <div class="row-between"><h2 data-icon="more">更多</h2><button class="close-drawer" aria-label="返回至冬宫">×</button></div>
+        <div class="action-row" id="more-tools"></div>
+        <div class="tabs">
+          <button data-tab="inspector" aria-pressed="true">六席工位</button>
+          <button data-tab="logs" aria-pressed="false">日志与报告</button>
+        </div>
+        <div id="tab-inspector">
+          <div class="row-between">
+            <span id="scan-time" class="sub"></span>
+            <div class="action-row">
+              <button id="btn-rescan" class="mini-btn" data-icon="refresh">重新扫描</button>
+              <button id="btn-rollcall" class="mini-btn" data-icon="signal">全员点名</button>
+            </div>
+          </div>
+          <div id="agent-roster"></div>
+          <div id="inspector-content"></div>
+        </div>
+        <div id="tab-logs" hidden>
+          <div class="row-between">
+            <h3>通信事件</h3>
+            <input type="search" id="logs-search-input" placeholder="搜索成员、事件或关键词" aria-label="搜索实时通信事件">
+          </div>
+          <div id="activity-feed"></div>
+          <div class="row-between"><h3>工作区报告</h3><button id="btn-refresh-files" class="mini-btn">刷新</button></div>
+          <div id="workspace-files"></div>
+          <h3>本机扫描</h3><ul id="scan-notes"></ul>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="recipient-menu" role="group" aria-label="收件人快选" hidden></div>
+  <dialog id="mobile-dialog" class="studio-dialog glass" aria-labelledby="mobile-title">
+    <div class="modal-header"><h3 id="mobile-title" data-icon="phone">手机直连</h3>
+      <button class="icon-btn" aria-label="关闭" id="close-mobile">✕</button>
+    </div>
+    <div class="dialog-content">
+      <p id="mobile-status" role="status"></p>
+      <canvas id="mobile-qr-canvas" hidden aria-label="同一 Wi-Fi 直连二维码"></canvas>
+      <div id="mobile-link-box" hidden>
+        <label for="mobile-url">同 Wi-Fi 直连地址（含专属口令）</label>
+        <textarea id="mobile-url" rows="2" readonly autocomplete="off" spellcheck="false"></textarea>
+        <button class="btn-primary" id="copy-mobile">复制链接</button>
+        <p>仅在可信的同一 Wi-Fi 下使用。首次验证后自动保存 HttpOnly 会话。请勿转发链接或二维码。</p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="sleep-dialog" class="studio-dialog glass" aria-labelledby="sleep-title">
+    <div class="dialog-content">
+      <span data-icon="moon" class="sleep-moon"></span>
+      <h3 id="sleep-title">让办公室休眠？</h3>
+      <p id="sleep-message" role="status">本机服务将关闭，所有已连接设备会断开，正在执行的任务可能中断。</p>
+      <div class="handoff-actions">
+        <button class="btn-ghost" id="cancel-sleep">取消</button>
+        <button class="btn-primary" id="confirm-sleep">确认休眠</button>
+      </div>
+    </div>
+  </dialog>
+
+
+  <dialog id="provider-modal" aria-labelledby="provider-title">
+    <div class="modal-header">
+      <h3 id="provider-title" data-icon="plug">直连中心</h3>
+      <button id="close-provider-modal" class="icon-btn" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-content">
+      <p>在本机终端登录 CLI，或绑定兼容 API。密钥仅保存在本机。保存时将向所填服务发送测试请求。</p>
+      <div class="action-row">
+        <button id="btn-wb-cli-login" data-login="workbuddy">重登 WorkBuddy CLI</button>
+        <button id="btn-doubao-cli-login" data-login="doubao">登录豆包 CLI</button>
+        <button id="btn-muse-cli-login" data-login="muse">登录 Muse CLI</button>
+        <button id="btn-quit-heavy-apps">关闭桌面端省内存</button>
+      </div>
+      <div id="provider-list"></div>
+      <p id="provider-status" role="status"></p>
+    </div>
+  </dialog>
+  <dialog id="report-modal" aria-labelledby="report-title">
+    <div class="modal-header">
+      <h3 id="report-title">协同报告</h3><button id="close-report-modal" class="icon-btn" aria-label="关闭">×</button>
+    </div>
+    <pre id="report-body"></pre>
+  </dialog>
+  <div id="toast-container" role="status"></div>
+</body>
+</html>
