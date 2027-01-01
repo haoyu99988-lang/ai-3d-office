@@ -50,11 +50,17 @@ class WorkspaceEngineTests(unittest.TestCase):
         loaded = self.engine.read_skill("teaching", "grammar-sop")
         self.assertIsNotNone(loaded)
         self.assertIn("语法精讲", loaded["title"])
+        # AGENTS.md index MUST auto-sync on save_skill and delete_skill
+        detail_after_save = self.engine.get_workspace_detail("teaching")
+        self.assertIn("`grammar-sop`", detail_after_save["agents_md"])
+        self.assertIn("语法精讲", detail_after_save["agents_md"])
         # Credentials / PII MUST be rejected
         with self.assertRaises(ValueError):
             self.engine.save_skill("teaching", "坏技能", "api_key=sk-secret1234567890", skill_id="bad-skill")
         self.assertTrue(self.engine.delete_skill("teaching", "grammar-sop"))
         self.assertIsNone(self.engine.read_skill("teaching", "grammar-sop"))
+        detail_after_del = self.engine.get_workspace_detail("teaching")
+        self.assertNotIn("`grammar-sop`", detail_after_del["agents_md"])
 
     def test_log_md_sanitization_and_concurrent_write_lock(self):
         # Sensitive summary must be redacted before persisting

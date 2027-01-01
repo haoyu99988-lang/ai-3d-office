@@ -153,17 +153,33 @@ DEFAULT_WORKSPACES: tuple[dict[str, Any], ...] = (
 )
 
 
-def _render_agents_md(meta: dict[str, Any]) -> str:
+def _render_agents_md(meta: dict[str, Any], skills: list[dict[str, Any]] | None = None) -> str:
+    skill_rows = []
+    for sk in skills or []:
+        sid = sk.get("id") or ""
+        title = (sk.get("title") or sid).replace("|", "/")
+        skill_rows.append(f"| `{sid}` | {title} | `skills/{sid}.md` | 派单栏挂载或队列指定 `skill_id: \"{sid}\"` |")
+    if not skill_rows:
+        skill_rows.append("| _（暂无）_ | 请先跑通真实任务样本，再固化为 Skill | `skills/*.md` | 界面「空间 / SOP」一键新增 |")
+    table = "\n".join(
+        [
+            "| Skill ID（kebab-case） | 用途与标题 | 文件路径 | 调用约定 |",
+            "| --- | --- | --- | --- |",
+            *skill_rows,
+        ]
+    )
     return (
         f"# AGENTS.md · {meta['name']} (`{meta['id']}`)\n\n"
-        "本工作空间遵循文件驱动的多智能体协同契约（隔离目录 + Skill SOP + 任务队列 `list` + 跨轮 `log.md`）：\n\n"
+        "本工作空间遵循文件驱动的多智能体协同契约（隔离目录 + Skill 六步 SOP + 任务队列 `list` + 跨轮 `log.md`）：\n\n"
         f"1. **空间职责**：{meta.get('description') or '独立业务工作空间'}\n"
-        f"2. **默认优先席位**：`{meta.get('default_agent') or 'antigravity'}`（主中枢仅负责按队列分发，不擅自篡改任务目标）。\n"
-        "3. **技能目录 (`skills/*.md`)**：执行任务前加载对应 Skill SOP，减少重复 Prompt 与规则漂移。\n"
-        "4. **任务队列 (`list.json`)**：支持按序存入多条原子任务，由主中枢统一分发执行，干完即释放会话上下文。\n"
+        f"2. **默认优先席位**：`{meta.get('default_agent') or 'antigravity'}`（主中枢只负责按队列分发，执行与审查分离，不自审自批）。\n"
+        "3. **Skill 六步约定**：先跑通具体任务 → 再打包固化成 `skills/*.md` → 小写短横线（`kebab-case`）语义命名 → 使用反馈迭代 → 纳入 Git 版本控制 → 本文件自动同步入口清单。\n"
+        "4. **任务队列 (`list.json`)**：按序存入多条原子任务，由主中枢统一分发，干完即释放会话上下文。\n"
         "5. **独立产出 (`outputs/`)**：所有任务报告落盘到本空间 `outputs/`，跨空间隔离防撞车。\n"
-        "6. **持久记忆 (`log.md`)**：每次完成任务后自动追加 3 行已脱敏摘要；下一棒仅按需读取最近 3–5 条，既共脑又省 Token。\n"
-        "7. **隐私红线**：所有 Skill 注入、队列任务与 `log.md` 读写均须通过 `p0_core` 二次出境隐私门禁，严禁泄露密钥、个人信息或未脱敏敏感数据。\n"
+        "6. **持久记忆 (`log.md`)**：每次完成后自动追加 3 行脱敏摘要（完成/结论/风险，单行 ≤60 字）；下一棒仅按需读取最近 4 条。\n"
+        "7. **隐私红线**：所有 Skill 注入、队列任务与 `log.md` 读写均须通过 `p0_core` 二次出境隐私门禁，严禁泄露凭据、个人信息或未脱敏敏感数据。\n\n"
+        "## 本空间 Skill 清单（自动同步）\n\n"
+        f"{table}\n"
     )
 
 
@@ -252,9 +268,14 @@ class WorkspaceEngine:
                     self._atomic_write_text(meta_file, json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
                 else:
                     meta = self._read_meta(ws_dir)
+                for sid, sdata in spec["skills"].items():
+                    sfile = ws_dir / "skills" / f"{sid}.md"
+                    if not sfile.exists():
+                        self._atomic_write_text(sfile, sdata["content"])
                 agents_file = ws_dir / "AGENTS.md"
-                if not agents_file.exists():
-                    self._atomic_write_text(agents_file, _render_agents_md(meta))
+                current_skills = self._list_skills_unlocked(ws_dir, include_content=False)
+                if not agents_file.exists() or "## 本空间 Skill 清单" not in agents_file.read_text(encoding="utf-8", errors="ignore"):
+                    self._atomic_write_text(agents_file, _render_agents_md(meta, current_skills))
                 list_file = ws_dir / "list.json"
                 if not list_file.exists():
                     self._atomic_write_text(list_file, json.dumps({"next_seq": 1, "items": []}, ensure_ascii=False, indent=2) + "\n")
@@ -265,10 +286,6 @@ class WorkspaceEngine:
                         f"# {meta['name']} · 跨轮执行日志 (log.md)\n\n"
                         "> 每次任务完成后自动追加 3 行已脱敏摘要；下一棒仅按需读取最近条目，防失忆且省 Token。\n",
                     )
-                for sid, sdata in spec["skills"].items():
-                    sfile = ws_dir / "skills" / f"{sid}.md"
-                    if not sfile.exists():
-                        self._atomic_write_text(sfile, sdata["content"])
 
     def create_workspace(self, name: str, workspace_id: str | None = None, description: str = "", default_agent: str = "antigravity") -> dict[str, Any]:
         clean_name = (name or "").strip()[:48]
@@ -292,7 +309,7 @@ class WorkspaceEngine:
                 "created_at": _now_str(),
             }
             self._atomic_write_text(ws_dir / "workspace.json", json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
-            self._atomic_write_text(ws_dir / "AGENTS.md", _render_agents_md(meta))
+            self._atomic_write_text(ws_dir / "AGENTS.md", _render_agents_md(meta, []))
             self._atomic_write_text(ws_dir / "list.json", json.dumps({"next_seq": 1, "items": []}, ensure_ascii=False, indent=2) + "\n")
             self._atomic_write_text(
                 ws_dir / "log.md",
@@ -347,7 +364,13 @@ class WorkspaceEngine:
             if sfile.parent != (ws_dir / "skills").resolve() or sfile.is_symlink():
                 raise ValueError("非法 Skill 路径")
             self._atomic_write_text(sfile, body)
+            self._sync_agents_md_unlocked(ws_dir)
             return {"id": sid, "title": _extract_skill_title(body, clean_title or sid), "content": body, "chars": len(body)}
+
+    def _sync_agents_md_unlocked(self, ws_dir: Path) -> None:
+        meta = self._read_meta(ws_dir)
+        skills = self._list_skills_unlocked(ws_dir, include_content=False)
+        self._atomic_write_text(ws_dir / "AGENTS.md", _render_agents_md(meta, skills))
 
     def delete_skill(self, workspace_id: str, skill_id: str) -> bool:
         ws_dir = self._ws_dir(workspace_id)
@@ -358,6 +381,7 @@ class WorkspaceEngine:
             if sfile.parent != (ws_dir / "skills").resolve() or sfile.is_symlink() or not sfile.is_file():
                 return False
             sfile.unlink()
+            self._sync_agents_md_unlocked(ws_dir)
             return True
 
     def read_skill(self, workspace_id: str, skill_id: str) -> dict[str, Any] | None:
